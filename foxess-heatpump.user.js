@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         FoxESS 热泵报文解析工具
 // @namespace    http://tampermonkey.net/
-// @version      9.8
-// @description  FoxESS云平台报文实时捕获、Y907(兼容Y906)/X7(ZAD106)双协议解析、故障码翻译、实时仪表盘、0x42参数实时曲线（缓存全部历史帧与视图无关，抓包即缓存+添加参数回填+Excel导出+参数搜索+悬停十字线与取值提示+空态统计，Y907新增热水功能设置状态+并机系统热能数据）；新增文档曲线视图（导入CSV生成曲线、英文列名自动翻译中文、搜索添加多参数、悬停取值、Excel导出）；v9.0 面板内填 SN + 选环境后点「开启抓包」自动写入平台 SN 列表并启动批量连接；v9.1 停止抓包同步「退出全部连接」、面板环境与平台环境下拉双向同步、仓库更名；v9.6 SN 编写界面新增高阶参数/强制升级/内部权限/重启外机/重启采集器下发按钮；仅在console调试页面生效
+// @version      9.9
+// @description  FoxESS云平台报文实时捕获、Y907(兼容Y906)/X7(ZAD106)双协议解析、故障码翻译、实时仪表盘、0x42参数实时曲线（缓存全部历史帧与视图无关，抓包即缓存+添加参数回填+Excel导出+参数搜索+悬停十字线与取值提示+空态统计，Y907新增热水功能设置状态+并机系统热能数据）；新增文档曲线视图（导入CSV生成曲线、英文列名自动翻译中文、搜索添加多参数、悬停取值、Excel导出）；v9.0 面板内填 SN + 选环境后点「开启抓包」自动写入平台 SN 列表并启动批量连接；v9.1 停止抓包同步「退出全部连接」、面板环境与平台环境下拉双向同步、仓库更名；v9.6 SN 编写界面新增高阶参数/强制升级/内部权限/重启外机/重启采集器下发按钮；v9.9 新增故障历史查询（总数量/偏移分页/全部记录/Excel导出）；仅在console调试页面生效
 // @match        *://*.foxesscloud.com/bus/logUpdate/platformLog
 // @match        *://*.foxesscloud.com.cn/bus/logUpdate/platformLog
 // @match        *://*.maitian-yun.com/bus/logUpdate/platformLog
@@ -3979,6 +3979,106 @@ function fwExchange(func,address,value,maintenanceRead=false){
 }
 function fwReadOne(address,count){return fwExchange(3,address,count);}
 function fwSetIndex(index){return fwExchange(6,0xB23C,index);}
+// 故障历史：从 0xAFC7（44999）读取 82 个寄存器 = 4 字节头 + 10 条 × 16 字节记录。
+// 响应头为 total(u16)、offset(u16)；每条记录依次为年/月/日/时/分/秒/故障码/类型，均为大端 u16。
+const FH_ADDR=0xAFC7,FH_COUNT=82,FH_PAGE_SIZE=10,FH_MAX_ALL=500;
+// 故障历史界面按设备网页的显示口径修正个别故障名，不影响其他视图。
+const FH_FAULT_NAMES={6412:'线控器内机通讯故障'};
+const fhState={total:null,offset:null,rows:[],mode:'page'};
+function fhStatus(text,error){const e=document.getElementById('fox-fh-status');if(e){e.textContent=text;e.style.color=error?'#b91c1c':'#1264c3';}}
+function fhDate(b){
+  const year=readU16(b,0),month=readU16(b,2),day=readU16(b,4),hour=readU16(b,6),minute=readU16(b,8),second=readU16(b,10);
+  if(year<2000||year>2100||month<1||month>12||day<1||day>31||hour>23||minute>59||second>59)return '';
+  const t=new Date(Date.UTC(year,month-1,day,hour,minute,second));
+  if(t.getUTCFullYear()!==year||t.getUTCMonth()!==month-1||t.getUTCDate()!==day)return '';
+  const z=n=>String(n).padStart(2,'0');
+  return `${year}-${z(month)}-${z(day)} ${z(hour)}:${z(minute)}:${z(second)}`;
+}
+function fhParse(payload){
+  if(!Array.isArray(payload)||payload.length<7||payload[1]!==3)return null;
+  const data=payload.slice(3);
+  if(data.length<4||payload[2]!==data.length)return null;
+  const total=readU16(data,0),offset=readU16(data,2),rows=[];
+  for(let pos=4;pos+16<=data.length;pos+=16){
+    const b=data.slice(pos,pos+16),ordinal=(pos-4)/16;
+    if(b.every(x=>x===0))continue;
+    const code=readU16(b,12),type=readU16(b,14);
+    rows.push({index:offset+ordinal+1,time:fhDate(b),code,type,typeText:type===1?'出现':type===0?'恢复':'未知',name:FH_FAULT_NAMES[code]||FAULT_NAMES[code]||'未知故障'});
+  }
+  return {total,offset,rows};
+}
+function fhRender(){
+  const total=document.getElementById('fox-fh-total'),current=document.getElementById('fox-fh-current'),info=document.getElementById('fox-fh-info'),table=document.getElementById('fox-fh-table');
+  if(total)total.textContent=`故障总数量: ${fhState.total===null?'—':fhState.total}`;
+  if(current)current.textContent=`当前显示: ${fhState.rows.length} 条`;
+  if(info)info.textContent=`故障首地址 44999 / 0xAFC7；查询偏移 ${fhState.offset===null?'—':fhState.offset}${fhState.mode==='all'?'（全部记录）':''}。`;
+  if(table)fwRenderTable(table,['序号','发生时间','故障名','故障码','故障类型','类型描述'],fhState.rows.map(r=>[r.index,r.time||'—',r.name,r.code,r.type,r.typeText]),'暂无故障记录，点击「查询故障」读取。');
+}
+async function fhReadPage(offset){
+  fhStatus(`正在读取故障历史（偏移 ${offset}）…`);
+  let payload=await fwReadOne(FH_ADDR,FH_COUNT),parsed=fhParse(payload);
+  if(!parsed)throw new Error('未能解析故障历史响应');
+  if(parsed.total===0)return parsed;
+  if(offset>=parsed.total)throw new Error(`偏移 ${offset} 超出故障总数 ${parsed.total}`);
+  if(parsed.offset!==offset){
+    fhStatus(`正在设置查询偏移 ${offset}…`);
+    // 故障历史头第二个寄存器是设备当前查询偏移；写入后再读一次确认。
+    await fwExchange(16,FH_ADDR+1,offset);
+    payload=await fwReadOne(FH_ADDR,FH_COUNT);parsed=fhParse(payload);
+    if(!parsed||parsed.offset!==offset)throw new Error('查询偏移回读不一致，已停止读取');
+  }
+  return parsed;
+}
+async function fhQuery(targetOffset){
+  if(fwQuery.busy){fhStatus('已有查询或写入进行中',true);return;}
+  const input=document.getElementById('fox-fh-offset'),text=targetOffset===undefined?input.value:String(targetOffset);
+  if(!/^\d+$/.test(text)||Number(text)>65535){fhStatus('查询偏移须为 0～65535 的整数',true);return;}
+  const offset=Number(text);
+  fwQuery.busy=true;fwQuery.stopped=false;fwQuery.interference=false;
+  fhState.rows=[];fhState.total=null;fhState.offset=null;fhState.mode='page';fhRender();
+  try{
+    const parsed=await fhReadPage(offset);
+    if(input)input.value=parsed.offset;
+    fhState.total=parsed.total;fhState.offset=parsed.offset;fhState.rows=parsed.rows;
+    fhStatus(`查询完成：共 ${parsed.total} 条，当前页 ${parsed.rows.length} 条`);
+  }catch(e){fhStatus('查询失败：'+(e&&e.message||e),true);}
+  finally{fwQuery.busy=false;fhRender();}
+}
+async function fhQueryAll(){
+  if(fwQuery.busy){fhStatus('已有查询或写入进行中',true);return;}
+  fwQuery.busy=true;fwQuery.stopped=false;fwQuery.interference=false;
+  fhState.rows=[];fhState.total=null;fhState.offset=null;fhState.mode='all';fhRender();
+  const collected=[];let total=null;
+  try{
+    for(let offset=0;offset<=65535;offset+=FH_PAGE_SIZE){
+      if(fwQuery.stopped)throw new Error('已停止查询');
+      fhStatus(`正在读取全部故障：偏移 ${offset}…`);
+      const parsed=await fhReadPage(offset);
+      if(total===null)total=parsed.total;
+      collected.push(...parsed.rows);
+      if(offset+FH_PAGE_SIZE>=total)break;
+      if(collected.length>=FH_MAX_ALL)throw new Error(`记录超过 ${FH_MAX_ALL} 条，已停止，请改用分页查询`);
+    }
+    fhState.total=total;fhState.offset=0;fhState.rows=collected;
+    fhStatus(`查询完成：共 ${total===null?'—':total} 条，已读取 ${collected.length} 条`);
+  }catch(e){fhStatus('查询失败：'+(e&&e.message||e),true);}
+  finally{fwQuery.busy=false;fhRender();}
+}
+function fhExport(){
+  if(!fhState.rows.length){alert('请先查询故障历史');return;}
+  const rows=[['序号','发生时间','故障名','故障码','故障类型','类型描述'],...fhState.rows.map(r=>[r.index,r.time||'—',r.name,r.code,r.type,r.typeText])];
+  const filename='故障历史_'+(fhState.mode==='all'?'全部':'偏移'+fhState.offset)+'_'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+  loadXlsxLib(ok=>{if(ok&&window.XLSX){try{const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet(rows);XLSX.utils.book_append_sheet(wb,ws,'故障历史');XLSX.writeFile(wb,filename+'.xlsx');return;}catch(e){}}
+    const csv='\ufeff'+rows.map(row=>row.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\r\n');
+    const a=document.createElement('a'),url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.href=url;a.download=filename+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+}
+function fhReset(){
+  if(fwQuery.busy){fhStatus('请先停止查询，再重置',true);return;}
+  fhState.total=null;fhState.offset=null;fhState.rows=[];fhState.mode='page';
+  const input=document.getElementById('fox-fh-offset');if(input)input.value=0;
+  fhStatus('已重置');fhRender();
+}
 async function srQuery(){
   if(fwQuery.busy){srStatus('已有查询或写入进行中');return;}
   const input=document.getElementById('fox-sr-offset'),text=input.value;
@@ -4208,7 +4308,7 @@ function createUI(){
   mini.id='fox-mini';
   mini.style.cssText='position:fixed;top:80px;right:10px;z-index:9999;background:#fff;border:1px solid #e0e0e0;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,0.12);padding:10px 14px;font-family:Segoe UI,Microsoft YaHei,sans-serif;font-size:13px;user-select:none;';
   mini.innerHTML=`<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-    <span style="font-weight:600;color:#1a73e8;">FoxESS 报文工具 v9.8</span>
+    <span style="font-weight:600;color:#1a73e8;">FoxESS 报文工具 v9.9</span>
     <span id="fox-cap-status" style="width:8px;height:8px;border-radius:50%;background:#ccc;"></span>
     <span id="fox-mini-btn" style="margin-left:auto;cursor:pointer;color:#1a73e8;font-size:12px;padding:2px 8px;border:1px solid #1a73e8;border-radius:4px;background:#f0f7ff;">收起</span>
   </div>
@@ -4263,6 +4363,7 @@ function createUI(){
       <button class="fox-view-btn" data-view="file" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">📄 文档曲线</button>
       <button class="fox-view-btn" data-view="waveform" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">故障录波</button>
       <button class="fox-view-btn" data-view="settings" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">设置记录</button>
+      <button class="fox-view-btn" data-view="faults" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">故障历史</button>
       <button class="fox-view-btn" data-view="sn" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">SN 编写</button>
       <button id="fox-btn-pause" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">⏸ 暂停</button>
       <button id="fox-btn-clear-panel" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">🗑 清空</button>
@@ -4396,6 +4497,50 @@ function createUI(){
   document.getElementById('fox-sr-prev').onclick=()=>{if(fwQuery.busy)return;const e=document.getElementById('fox-sr-offset');e.value=Math.max(0,(srState.pageOffset??(Number(e.value)||0))-15);srQuery();};
   document.getElementById('fox-sr-next').onclick=()=>{if(fwQuery.busy)return;const e=document.getElementById('fox-sr-offset'),n=(srState.pageOffset??(Number(e.value)||0))+15;if(srState.count!==null&&n>=srState.count){srStatus('已是最后一页');return;}e.value=n;srQuery();};
   document.getElementById('fox-sr-export').onclick=srExport;srRender();
+  const fhView=document.createElement('div');
+  fhView.id='fox-view-faults';fhView.style.cssText='display:none;flex:1;overflow:auto;padding:16px 20px;background:#f8f9fa;';
+  fhView.innerHTML=`<style>
+    #fox-view-faults .fox-fh-scroll{max-height:62vh;overflow:auto;background:#fff;border:1px solid #dce3ec;border-radius:6px;}
+    #fox-view-faults .fox-fw-grid{border-collapse:separate;border-spacing:0;width:100%;font-size:12px;white-space:nowrap;color:#273449;}
+    #fox-view-faults .fox-fw-grid th,#fox-view-faults .fox-fw-grid td{padding:7px 10px;text-align:left;border-right:1px solid #e5ebf2;border-bottom:1px solid #e5ebf2;}
+    #fox-view-faults .fox-fw-grid th{position:sticky;top:0;background:#edf3fa;z-index:1;font-weight:600;}
+    #fox-view-faults .fox-fw-grid tbody tr:nth-child(even){background:#f8fafc;}
+    #fox-view-faults .fox-fw-grid tbody tr:hover{background:#edf5ff;}
+    #fox-view-faults .fox-fw-empty{padding:14px;color:#8795a7;font-size:12px;}
+    #fox-view-faults button{padding:6px 10px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;color:#273449;cursor:pointer;}
+    #fox-view-faults button:hover{border-color:#1a73e8;color:#1a73e8;}
+    #fox-view-faults button.primary{background:#1a73e8;border-color:#1a73e8;color:#fff;}
+  </style>
+  <div style="font-size:15px;font-weight:600;margin-bottom:8px;">故障历史查询</div>
+  <div style="font-size:12px;color:#64748b;line-height:1.7;margin-bottom:10px;">请先连接并监听一台设备。故障历史从首地址 44999 / 0xAFC7 读取，一次返回总数量、当前偏移和 10 条记录；查询期间请勿同时下发其他指令。</div>
+  <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:10px 0;padding:10px 12px;background:#fff;border:1px solid #dce3ec;border-radius:6px;">
+    <span style="font-size:13px;color:#334155;">故障首地址: <b>44999</b> <span style="font-size:11px;color:#8491a5;">0xAFC7</span></span>
+    <span id="fox-fh-total" style="font-size:13px;color:#1264c3;">故障总数量: —</span>
+    <span id="fox-fh-current" style="font-size:13px;color:#1264c3;">当前显示: —</span>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0;">
+    <label style="font-size:12px;color:#475569;">查询偏移 <input id="fox-fh-offset" type="number" min="0" max="65535" value="0" style="width:82px;padding:5px;"></label>
+    <button id="fox-fh-read" class="primary">查询故障</button>
+    <button id="fox-fh-prev">上一页</button>
+    <button id="fox-fh-next">下一页</button>
+    <button id="fox-fh-all">读取全部</button>
+    <button id="fox-fh-stop">停止查询</button>
+    <button id="fox-fh-export">导出 Excel</button>
+    <button id="fox-fh-reset">重置</button>
+  </div>
+  <div id="fox-fh-status" style="font-size:12px;color:#1264c3;margin:8px 0;min-height:18px;"></div>
+  <div id="fox-fh-info" style="font-size:12px;color:#555;margin:8px 0;"></div>
+  <div id="fox-fh-table" class="fox-fh-scroll"></div>
+  <div style="font-size:11px;color:#999;margin-top:8px;">每页 10 条，偏移按记录条数计算；故障类型 1 = 出现，0 = 恢复。读取全部时会按 10 条逐页读取，最多处理 500 条。</div>`;
+  panel.appendChild(fhView);
+  document.getElementById('fox-fh-read').onclick=()=>fhQuery();
+  document.getElementById('fox-fh-stop').onclick=()=>{fwQuery.stopped=true;fhStatus('正在停止查询…');};
+  document.getElementById('fox-fh-prev').onclick=()=>{if(fwQuery.busy)return;const e=document.getElementById('fox-fh-offset'),n=Math.max(0,(fhState.offset??(Number(e.value)||0))-FH_PAGE_SIZE);e.value=n;fhQuery(n);};
+  document.getElementById('fox-fh-next').onclick=()=>{if(fwQuery.busy)return;const e=document.getElementById('fox-fh-offset'),n=(fhState.offset??(Number(e.value)||0))+FH_PAGE_SIZE;if(fhState.total!==null&&n>=fhState.total){fhStatus('已是最后一页');return;}e.value=n;fhQuery(n);};
+  document.getElementById('fox-fh-all').onclick=fhQueryAll;
+  document.getElementById('fox-fh-export').onclick=fhExport;
+  document.getElementById('fox-fh-reset').onclick=fhReset;
+  fhRender();fhStatus('尚未查询');
   const fwView=document.createElement('div');
   fwView.id='fox-view-waveform';fwView.style.cssText='display:none;flex:1;overflow:auto;padding:16px 20px;background:#f8f9fa;';
   fwView.innerHTML=`<style>
@@ -4560,11 +4705,13 @@ function createUI(){
       document.getElementById('fox-view-file').style.display=viewMode==='file'?'block':'none';
       document.getElementById('fox-view-waveform').style.display=viewMode==='waveform'?'block':'none';
       document.getElementById('fox-view-settings').style.display=viewMode==='settings'?'block':'none';
+      document.getElementById('fox-view-faults').style.display=viewMode==='faults'?'block':'none';
       document.getElementById('fox-view-sn').style.display=viewMode==='sn'?'block':'none';
       if(viewMode==='list')flushCaptureUI(true);
       if(viewMode==='dashboard')renderDashboard();
       if(viewMode==='curve')renderCurveView(false);
       if(viewMode==='file')drawFileCurve();
+      if(viewMode==='faults')fhRender();
     };
   });
   document.getElementById('fox-curve-clear').onclick=()=>{curveBuf=[];curvePins=[];curvePinSeq=0;curveHoverIdx=-1;drawCurve();};
