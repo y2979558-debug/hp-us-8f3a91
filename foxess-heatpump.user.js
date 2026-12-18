@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         FoxESS 热泵报文解析工具
 // @namespace    http://tampermonkey.net/
-// @version      9.9
-// @description  FoxESS云平台报文实时捕获、Y907(兼容Y906)/X7(ZAD106)双协议解析、故障码翻译、实时仪表盘、0x42参数实时曲线（缓存全部历史帧与视图无关，抓包即缓存+添加参数回填+Excel导出+参数搜索+悬停十字线与取值提示+空态统计，Y907新增热水功能设置状态+并机系统热能数据）；新增文档曲线视图（导入CSV生成曲线、英文列名自动翻译中文、搜索添加多参数、悬停取值、Excel导出）；v9.0 面板内填 SN + 选环境后点「开启抓包」自动写入平台 SN 列表并启动批量连接；v9.1 停止抓包同步「退出全部连接」、面板环境与平台环境下拉双向同步、仓库更名；v9.6 SN 编写界面新增高阶参数/强制升级/内部权限/重启外机/重启采集器下发按钮；v9.9 新增故障历史查询（总数量/偏移分页/全部记录/Excel导出）；仅在console调试页面生效
+// @version      9.10
+// @description  FoxESS云平台报文实时捕获、Y907(兼容Y906)/X7(ZAD106)双协议解析、故障码翻译、实时仪表盘、0x42参数实时曲线（缓存全部历史帧与视图无关，抓包即缓存+添加参数回填+Excel导出+参数搜索+悬停十字线与取值提示+空态统计，Y907新增热水功能设置状态+并机系统热能数据）；新增文档曲线视图（导入CSV生成曲线、英文列名自动翻译中文、搜索添加多参数、悬停取值、Excel导出）；v9.0 面板内填 SN + 选环境后点「开启抓包」自动写入平台 SN 列表并启动批量连接；v9.1 停止抓包同步「退出全部连接」、面板环境与平台环境下拉双向同步、仓库更名；v9.6 SN 编写界面新增高阶参数/强制升级/内部权限/重启外机/重启采集器下发按钮；v9.9 新增故障历史查询（总数量/偏移分页/全部记录/Excel导出）；v9.10 隐藏「SN 编写」入口，需连续点击面板标题 4 次并输入密码后显示；仅在console调试页面生效
 // @match        *://*.foxesscloud.com/bus/logUpdate/platformLog
 // @match        *://*.foxesscloud.com.cn/bus/logUpdate/platformLog
 // @match        *://*.maitian-yun.com/bus/logUpdate/platformLog
@@ -4308,7 +4308,7 @@ function createUI(){
   mini.id='fox-mini';
   mini.style.cssText='position:fixed;top:80px;right:10px;z-index:9999;background:#fff;border:1px solid #e0e0e0;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,0.12);padding:10px 14px;font-family:Segoe UI,Microsoft YaHei,sans-serif;font-size:13px;user-select:none;';
   mini.innerHTML=`<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-    <span style="font-weight:600;color:#1a73e8;">FoxESS 报文工具 v9.9</span>
+    <span style="font-weight:600;color:#1a73e8;">FoxESS 报文工具 v9.10</span>
     <span id="fox-cap-status" style="width:8px;height:8px;border-radius:50%;background:#ccc;"></span>
     <span id="fox-mini-btn" style="margin-left:auto;cursor:pointer;color:#1a73e8;font-size:12px;padding:2px 8px;border:1px solid #1a73e8;border-radius:4px;background:#f0f7ff;">收起</span>
   </div>
@@ -4355,7 +4355,7 @@ function createUI(){
   panel.id='fox-panel';
   panel.style.cssText='display:none;position:fixed;top:30px;left:max(8px,calc((100vw - 1200px)/2));z-index:9998;width:min(1200px,calc(100vw - 16px));height:85vh;min-width:min(600px,calc(100vw - 16px));min-height:320px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);box-sizing:border-box;resize:both;overflow:hidden;background:#fff;border:1px solid #e0e0e0;border-radius:12px;box-shadow:0 8px 40px rgba(0,0,0,0.18);flex-direction:column;font-family:Segoe UI,Microsoft YaHei,sans-serif;';
   panel.innerHTML=`<div id="fox-panel-header" style="background:linear-gradient(135deg,#1a73e8,#4285f4);color:#fff;padding:12px 20px;border-radius:12px 12px 0 0;display:flex;align-items:center;flex-wrap:wrap;gap:10px;cursor:move;user-select:none;">
-    <span style="font-weight:600;font-size:15px;">FoxESS 热泵协议解析面板 (<span id="fox-proto-title">Y907</span>)</span>
+    <span id="fox-panel-title" style="font-weight:600;font-size:15px;">FoxESS 热泵协议解析面板 (<span id="fox-proto-title">Y907</span>)</span>
     <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;min-width:0;">
       <button class="fox-view-btn" data-view="list" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.25);color:#fff;">📋 解析列表</button>
       <button class="fox-view-btn" data-view="dashboard" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">📈 实时仪表盘</button>
@@ -4364,7 +4364,7 @@ function createUI(){
       <button class="fox-view-btn" data-view="waveform" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">故障录波</button>
       <button class="fox-view-btn" data-view="settings" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">设置记录</button>
       <button class="fox-view-btn" data-view="faults" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">故障历史</button>
-      <button class="fox-view-btn" data-view="sn" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">SN 编写</button>
+      <button class="fox-view-btn" data-view="sn" style="display:none;padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">SN 编写</button>
       <button id="fox-btn-pause" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">⏸ 暂停</button>
       <button id="fox-btn-clear-panel" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">🗑 清空</button>
       <button id="fox-btn-export" style="padding:4px 12px;border:none;border-radius:4px;cursor:pointer;font-size:12px;background:rgba(255,255,255,0.15);color:#fff;">📥 导出</button>
@@ -4714,6 +4714,59 @@ function createUI(){
       if(viewMode==='faults')fhRender();
     };
   });
+  // ===== 隐藏入口：连续点击面板标题 4 次，输入密码后显示「SN 编写」 =====
+  const SN_UNLOCK_PASSWORD='1314';
+  const setSnViewVisible=()=>{
+    const snBtn=document.querySelector('.fox-view-btn[data-view="sn"]');
+    if(snBtn)snBtn.style.display='';
+  };
+  const openSnPasswordBox=()=>{
+    if(document.getElementById('fox-sn-pwd-mask'))return;
+    const mask=document.createElement('div');
+    mask.id='fox-sn-pwd-mask';
+    mask.style.cssText='position:fixed;inset:0;z-index:10001;background:rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;font-family:Segoe UI,Microsoft YaHei,sans-serif;';
+    mask.innerHTML=`<div style="width:300px;max-width:90vw;box-sizing:border-box;background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,0.25);padding:16px 18px;">
+      <div style="font-size:14px;font-weight:600;color:#1e3a5f;margin-bottom:10px;">请输入密码</div>
+      <input id="fox-sn-pwd-input" type="password" autocomplete="off" placeholder="密码" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;outline:none;">
+      <div id="fox-sn-pwd-err" style="min-height:18px;margin-top:6px;font-size:12px;color:#b91c1c;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+        <button id="fox-sn-pwd-cancel" type="button" style="padding:6px 14px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;color:#334155;cursor:pointer;font-size:12px;">取消</button>
+        <button id="fox-sn-pwd-ok" type="button" style="padding:6px 14px;border:0;border-radius:5px;background:#1a73e8;color:#fff;cursor:pointer;font-size:12px;">确定</button>
+      </div>
+    </div>`;
+    document.body.appendChild(mask);
+    const input=mask.querySelector('#fox-sn-pwd-input');
+    const err=mask.querySelector('#fox-sn-pwd-err');
+    const close=()=>mask.remove();
+    const submit=()=>{
+      if(input.value.trim()!==SN_UNLOCK_PASSWORD){err.textContent='密码错误';input.select();return;}
+      close();
+      setSnViewVisible();
+      const snBtn=document.querySelector('.fox-view-btn[data-view="sn"]');
+      if(snBtn)snBtn.click();
+    };
+    mask.querySelector('#fox-sn-pwd-cancel').onclick=close;
+    mask.querySelector('#fox-sn-pwd-ok').onclick=submit;
+    input.addEventListener('keydown',e=>{
+      if(e.key==='Enter'){e.preventDefault();submit();}
+      else if(e.key==='Escape')close();
+    });
+    mask.addEventListener('mousedown',e=>{if(e.target===mask)close();});
+    setTimeout(()=>input.focus(),0);
+  };
+  const panelTitle=document.getElementById('fox-panel-title');
+  if(panelTitle){
+    let titleClickCount=0,titleClickTimer=null,titleDownPos=null;
+    panelTitle.addEventListener('mousedown',e=>{titleDownPos={x:e.clientX,y:e.clientY};});
+    panelTitle.addEventListener('click',e=>{
+      // 拖动面板时也会产生 click，位移超过阈值的不计数
+      if(titleDownPos&&(Math.abs(e.clientX-titleDownPos.x)>6||Math.abs(e.clientY-titleDownPos.y)>6))return;
+      titleClickCount++;
+      clearTimeout(titleClickTimer);
+      if(titleClickCount>=4){titleClickCount=0;openSnPasswordBox();return;}
+      titleClickTimer=setTimeout(()=>{titleClickCount=0;},1200);
+    });
+  }
   document.getElementById('fox-curve-clear').onclick=()=>{curveBuf=[];curvePins=[];curvePinSeq=0;curveHoverIdx=-1;drawCurve();};
   const addBtn=document.getElementById('fox-curve-add');
   if(addBtn)addBtn.onclick=()=>{addCurveParam(curvePendingName);};
