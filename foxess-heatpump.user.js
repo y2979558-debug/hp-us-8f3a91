@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         FoxESS 热泵报文解析工具
 // @namespace    http://tampermonkey.net/
-// @version      9.10
-// @description  FoxESS云平台报文实时捕获、Y907(兼容Y906)/X7(ZAD106)双协议解析、故障码翻译、实时仪表盘、0x42参数实时曲线（缓存全部历史帧与视图无关，抓包即缓存+添加参数回填+Excel导出+参数搜索+悬停十字线与取值提示+空态统计，Y907新增热水功能设置状态+并机系统热能数据）；新增文档曲线视图（导入CSV生成曲线、英文列名自动翻译中文、搜索添加多参数、悬停取值、Excel导出）；v9.0 面板内填 SN + 选环境后点「开启抓包」自动写入平台 SN 列表并启动批量连接；v9.1 停止抓包同步「退出全部连接」、面板环境与平台环境下拉双向同步、仓库更名；v9.6 SN 编写界面新增高阶参数/强制升级/内部权限/重启外机/重启采集器下发按钮；v9.9 新增故障历史查询（总数量/偏移分页/全部记录/Excel导出）；v9.10 隐藏「SN 编写」入口，需连续点击面板标题 4 次并输入密码后显示；仅在console调试页面生效
+// @version      9.12
+// @description  FoxESS云平台报文实时捕获、Y907(兼容Y906)/X7(ZAD106)双协议解析、故障码翻译、实时仪表盘、0x42参数实时曲线（缓存全部历史帧与视图无关，抓包即缓存+添加参数回填+Excel导出+参数搜索+悬停十字线与取值提示+空态统计，Y907新增热水功能设置状态+并机系统热能数据）；新增文档曲线视图（导入CSV生成曲线、英文列名自动翻译中文、搜索添加多参数、悬停取值、Excel导出）；v9.0 面板内填 SN + 选环境后点「开启抓包」自动写入平台 SN 列表并启动批量连接；v9.1 停止抓包同步「退出全部连接」、面板环境与平台环境下拉双向同步、仓库更名；v9.6 SN 编写界面新增高阶参数/强制升级/内部权限/重启外机/重启采集器下发按钮；v9.9 新增故障历史查询（总数量/偏移分页/全部记录/Excel导出）；v9.10 隐藏「SN 编写」入口，需连续点击面板标题 4 次并输入密码后显示；v9.11 移除 SN 过滤功能，SN 输入框仅用于开启抓包时自动写入平台并启动连接，抓包列表/统计/导出不再按 SN 过滤；v9.12 报文列表改为折叠时只渲染标题栏、展开时按需生成明细；SN 编写高风险操作增加二次确认并记录最近 30 条下发留痕；仅在console调试页面生效
 // @match        *://*.foxesscloud.com/bus/logUpdate/platformLog
 // @match        *://*.foxesscloud.com.cn/bus/logUpdate/platformLog
 // @match        *://*.maitian-yun.com/bus/logUpdate/platformLog
@@ -2480,13 +2480,6 @@ function processBytes(bytes){
 }
 const capturedFrames=[];
 let capturing=false;
-let snFilter='';
-function frameMatchesSn(frame){
-  if(!snFilter)return true;
-  const filter=snFilter.toUpperCase();
-  if(String(frame.connectionSn??'').toUpperCase().includes(filter))return true;
-  return (frame.parsed||[]).some(p=>p.name&&p.name.toUpperCase().includes('SN')&&String(p.value??'').toUpperCase().includes(filter));
-}
 let debugStats={rawMsg:0,hexFound:0,framesFound:0,parseFail:0};
 let rawMsgLog=[];
 let paused=false;
@@ -2500,6 +2493,7 @@ let captureRefreshTimer=null;
 let captureListDirty=false;
 let captureDashboardDirty=false;
 let lastCaptureFrameId=0;
+const expandedFrameIds=new Set();
 
 // 报文逐帧入库，集中刷新列表和实时视图。
 function queueCaptureRefresh(){
@@ -2639,7 +2633,6 @@ function handleHttpData(data,source){
     for(const fb of frames){
       const parsed=parseFrame(fb);
       if(!parsed){debugStats.parseFail++;continue;}
-      if(!frameMatchesSn(parsed))continue;
       const frameData={time:new Date().toISOString(),...parsed};
       if(window.top!==window){
         try{window.parent.postMessage({foxessFrame:true,data:frameData},'*');}catch(e){}
@@ -2707,7 +2700,6 @@ function handleWsMessage(data,event){
         const parsed=parseFrame(fb);
         if(!parsed){debugStats.parseFail++;continue;}
         const frameData={time:new Date().toISOString(),...parsed,connectionSn};
-        if(!frameMatchesSn(frameData))continue;
         if(window.top!==window){
           try{window.parent.postMessage({foxessFrame:true,data:frameData},'*');}catch(e){}
         }else{
@@ -4143,6 +4135,37 @@ async function fwStartPackets(){
 
 // SN 帧沿用 book/SN_Builder.html 的固定模板；写入由用户明确操作触发。
 const snTargets={outdoor:{name:'外机',address:0x7540,modbusId:0x01},indoor:{name:'内机',address:0x752f,modbusId:0xa1}};
+// SN 编写下发留痕：仅保存在本机 localStorage，最新在前，最多 30 条。
+const SN_OP_LOG_KEY='foxSnOpLog';
+let snOpLog=[];
+try{
+  const savedLog=JSON.parse(localStorage.getItem(SN_OP_LOG_KEY)||'[]');
+  if(Array.isArray(savedLog))snOpLog=savedLog.filter(x=>x&&typeof x==='object').slice(0,30);
+}catch(e){}
+function snLogOp(record){
+  snOpLog.unshift({time:Date.now(),device:String(record.device||''),action:String(record.action||''),state:String(record.state||''),detail:String(record.detail||'')});
+  if(snOpLog.length>30)snOpLog.length=30;
+  try{localStorage.setItem(SN_OP_LOG_KEY,JSON.stringify(snOpLog));}catch(e){}
+  snRenderOpLog();
+}
+function snRenderOpLog(){
+  const box=document.getElementById('fox-sn-oplog');
+  if(!box)return;
+  if(!snOpLog.length){box.innerHTML='<div style="color:#94a3b8;font-size:12px;padding:2px 0;">暂无下发记录</div>';return;}
+  const grid='display:grid;grid-template-columns:150px minmax(90px,0.9fr) minmax(150px,1.4fr) minmax(140px,1.2fr);gap:8px;';
+  const rows=snOpLog.map(r=>{
+    const ok=r.state==='已响应'||r.state==='已触发';
+    const time=new Date(r.time);
+    const timeText=isNaN(time.getTime())?String(r.time):time.toLocaleString();
+    return `<div style="${grid}padding:5px 0;border-bottom:1px solid #eef2f7;align-items:start;">
+      <span style="color:#64748b;">${escapeHtml(timeText)}</span>
+      <span style="font-family:Consolas,monospace;">${escapeHtml(r.device||'-')}</span>
+      <span>${escapeHtml(r.action||'')}</span>
+      <span style="color:${ok?'#15803d':'#b91c1c'};overflow-wrap:anywhere;">${escapeHtml(r.state)}${r.detail?'：'+escapeHtml(r.detail):''}</span>
+    </div>`;
+  }).join('');
+  box.innerHTML=`<div style="${grid}padding:0 0 4px;border-bottom:1px solid #e2e8f0;color:#64748b;font-weight:600;"><span>时间</span><span>连接设备</span><span>命令 / 操作</span><span>结果</span></div>${rows}`;
+}
 const snMaintenanceReads=[
   {key:'advanced',name:'高阶参数使能',address:0x7572,frame:[0x7f,0x7f,0x11,0x19,0xc6,0xfd,0x1a,0,6,1,3,0x75,0x72,0,1,0x7f,0xcd,0xf7,0xf7]},
   {key:'upgrade',name:'强制升级使能',address:0x757a,frame:[0x7f,0x7f,0x11,0x19,0xc6,0xfd,0x1a,0,6,1,3,0x75,0x7a,0,1,0xfe,0x0f,0xf7,0xf7]}
@@ -4213,9 +4236,11 @@ async function snAdvanceSend(key){
   let page;
   try{page=snVerifiedPage();}catch(e){snAdvanceStatus(e.message,true);return;}
   if(!window.confirm(`${cmd.label}\n连接设备 ${page.sn}\n\n确认对该设备执行这项维护操作？`))return;
+  if(cmd.warn&&!window.confirm(`⚠ 二次确认\n\n${cmd.label} 属于高风险操作，可能导致设备重启或运行中断。\n连接设备：${page.sn}\n\n确认已核对设备，继续执行？`))return;
   const frame=cmd.frames[0], previous=page.input.value;
   fwQuery.busy=true;snSetButtonsBusy(true);
   snAdvanceStatus(`正在核对目标设备 ${page.sn}…`);
+  let triggered=false;
   try{
     fwSetPageInput(page.input,frame);
     await new Promise(r=>setTimeout(r,150));
@@ -4223,9 +4248,15 @@ async function snAdvanceSend(key){
     if(current.sn!==page.sn||current.input!==page.input||current.button!==page.button)throw new Error('连接目标已变化');
     if(page.input.value!==frame)throw new Error('下发内容已变化');
     page.button.click();
+    triggered=true;
     await new Promise(r=>setTimeout(r,700));
     snAdvanceStatus(`平台下发已触发 · ${page.sn} · ${cmd.label} · 设备执行结果未确认`);
-  }catch(e){snAdvanceStatus('下发失败：'+(e&&e.message||e),true);}
+    snLogOp({device:page.sn,action:cmd.label,state:'已触发',detail:'设备执行结果未确认'});
+  }catch(e){
+    const msg=e&&e.message||String(e);
+    snAdvanceStatus('下发失败：'+msg,true);
+    snLogOp({device:page.sn,action:cmd.label,state:triggered?'异常':'未发送',detail:msg});
+  }
   finally{
     try{if(page.input.value===frame)fwSetPageInput(page.input,previous);}catch(e){snAdvanceStatus('请核对平台下发输入框中的内容',true);}
     fwQuery.busy=false;snSetButtonsBusy(false);
@@ -4281,11 +4312,20 @@ async function snWrite(target){
   catch(e){snSetStatus(target,e.message,true);return;}
   const note=target==='indoor'?'\n内机模板由现有地址推导，尚未通过平台实机验证。':'';
   if(!window.confirm(`确认写入${info.name} SN？\n连接设备：${page.sn}\n${info.name} SN：${JSON.stringify(value)}\nModbus ID：0x${info.modbusId.toString(16).toUpperCase().padStart(2,'0')}\n地址：0x${info.address.toString(16).toUpperCase()}${note}`))return;
+  if(!window.confirm(`⚠ 二次确认\n\n即将把连接设备 ${page.sn} 的${info.name} SN 修改为：\n${value}\n\nSN 写错可能导致平台无法识别该设备，确认继续写入？`))return;
+  const action=`写入${info.name} SN（${value}）`;
   try{const current=snVerifiedPage();if(current.sn!==page.sn)throw new Error('连接目标已变化，未发送写入');if(input.value!==value)throw new Error('SN 已变化，未发送写入');}
-  catch(e){snSetStatus(target,e.message,true);return;}
+  catch(e){snSetStatus(target,e.message,true);snLogOp({device:page.sn,action,state:'未发送',detail:e.message});return;}
   fwQuery.busy=true;snSetButtonsBusy(true);snSetStatus(target,'正在发送并等待设备响应…');
-  try{await snSendFrame(page,frame,target,value);snSetStatus(target,'已收到写入响应；请读取设备属性确认 SN 已生效。');}
-  catch(e){snSetStatus(target,e.message,true);}
+  try{
+    await snSendFrame(page,frame,target,value);
+    snSetStatus(target,'已收到写入响应；请读取设备属性确认 SN 已生效。');
+    snLogOp({device:page.sn,action,state:'已响应',detail:'待读取设备属性确认'});
+  }catch(e){
+    const msg=e&&e.message||String(e);
+    snSetStatus(target,msg,true);
+    snLogOp({device:page.sn,action,state:'失败',detail:msg});
+  }
   finally{fwQuery.busy=false;snSetButtonsBusy(false);}
 }
 
@@ -4296,7 +4336,6 @@ function createUI(){
       if(ev.data&&ev.data.foxessFrame===true&&ev.data.data){
         const fd=ev.data.data;
         if(fd.time&&!(fd.time instanceof Date))fd.time=new Date(fd.time);
-        if(!frameMatchesSn(fd))return;
         // 同步rawMsgLog
         rawMsgLog.unshift({time:new Date().toLocaleTimeString(),preview:'[iframe] cmd=0x'+fd.cmd+' len='+fd.dataLen,hexCount:1});
         if(rawMsgLog.length>10)rawMsgLog.pop();
@@ -4308,7 +4347,7 @@ function createUI(){
   mini.id='fox-mini';
   mini.style.cssText='position:fixed;top:80px;right:10px;z-index:9999;background:#fff;border:1px solid #e0e0e0;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,0.12);padding:10px 14px;font-family:Segoe UI,Microsoft YaHei,sans-serif;font-size:13px;user-select:none;';
   mini.innerHTML=`<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-    <span style="font-weight:600;color:#1a73e8;">FoxESS 报文工具 v9.10</span>
+    <span style="font-weight:600;color:#1a73e8;">FoxESS 报文工具 v9.12</span>
     <span id="fox-cap-status" style="width:8px;height:8px;border-radius:50%;background:#ccc;"></span>
     <span id="fox-mini-btn" style="margin-left:auto;cursor:pointer;color:#1a73e8;font-size:12px;padding:2px 8px;border:1px solid #1a73e8;border-radius:4px;background:#f0f7ff;">收起</span>
   </div>
@@ -4317,7 +4356,7 @@ function createUI(){
       <select id="fox-proto-select" style="padding:4px 6px;border:1px solid #ddd;border-radius:4px;font-size:12px;white-space:nowrap;">
         <option value="Y907">Y907 热泵</option><option value="X7">X7 ZAD106</option>
       </select>
-      <input id="fox-sn-input" placeholder="连接 / 过滤 SN" title="匹配 Console 连接 SN 或报文中的 SN" style="flex:1;padding:4px 8px;border:1px solid #ddd;border-radius:4px;font-size:12px;width:140px;">
+      <input id="fox-sn-input" placeholder="连接 SN" title="点「开启抓包」时写入平台 SN 列表并启动批量连接；仅用于连接，不过滤报文" style="flex:1;padding:4px 8px;border:1px solid #ddd;border-radius:4px;font-size:12px;width:140px;">
       <select id="fox-env-select" title="服务器环境：选「跟随页面」则不改平台环境" style="padding:4px 6px;border:1px solid #ddd;border-radius:4px;font-size:12px;white-space:nowrap;">
         <option value="auto">跟随页面</option><option value="eu">欧服</option><option value="test">上海测试</option>
       </select>
@@ -4465,6 +4504,13 @@ function createUI(){
         </div>`).join('')}
       </div>
       <p class="fox-maint-help" style="margin:10px 0 0;">组合操作请在厂商维护入口逐项确认执行结果。</p>
+    </section>
+    <section class="fox-maint-panel">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <h3 class="fox-maint-heading" style="margin:0;">最近下发记录 <span style="font-size:11px;font-weight:400;color:#8491a5;margin-left:6px;">本地保存最近 30 条 · 仅作操作留痕</span></h3>
+        <button id="fox-sn-oplog-clear" type="button" class="fox-maint-action" style="min-height:28px;padding:4px 10px;">清空记录</button>
+      </div>
+      <div id="fox-sn-oplog" style="margin-top:10px;max-height:220px;overflow:auto;font-size:12px;color:#334155;"></div>
     </section>`;
   panel.appendChild(snView);
   for(const target of Object.keys(snTargets)){
@@ -4476,6 +4522,9 @@ function createUI(){
     document.getElementById('fox-sn-'+query.key+'-query').onclick=()=>snQueryMaintenance(query);
   }
   document.querySelectorAll('#fox-view-sn [data-sn-adv]').forEach(btn=>{btn.onclick=()=>snAdvanceSend(btn.dataset.snAdv);});
+  const opLogClear=document.getElementById('fox-sn-oplog-clear');
+  if(opLogClear)opLogClear.onclick=()=>{snOpLog=[];try{localStorage.removeItem(SN_OP_LOG_KEY);}catch(e){}snRenderOpLog();};
+  snRenderOpLog();
   const srView=document.createElement('div');
   srView.id='fox-view-settings';srView.style.cssText='display:none;flex:1;overflow:auto;padding:16px 20px;background:#f8f9fa;';
   srView.innerHTML=`<style>
@@ -4596,7 +4645,7 @@ function createUI(){
   document.getElementById('fox-fw-stop').onclick=()=>{fwQuery.stopped=true;};
   document.getElementById('fox-proto-select').onchange=(e)=>{
     currentProto=e.target.value;
-    capturedFrames.length=0;latestData={};activeDashboardSN='';lastDashboardTime=null;byteBuffer=[];rawMsgLog=[];curveBuf=[];
+    capturedFrames.length=0;expandedFrameIds.clear();latestData={};activeDashboardSN='';lastDashboardTime=null;byteBuffer=[];rawMsgLog=[];curveBuf=[];
     debugStats={rawMsg:0,hexFound:0,framesFound:0,parseFail:0};
     const pt=document.getElementById('fox-proto-title');
     if(pt)pt.textContent=currentProto;
@@ -4645,15 +4694,11 @@ function createUI(){
       if(log.style.display==='none'){log.style.display='block';arrow.textContent='▼';}else{log.style.display='none';arrow.textContent='▶';}
     };
   }
-  document.getElementById('fox-sn-input').oninput=(e)=>{
-    const next=e.target.value.trim();if(next===snFilter)return;snFilter=next;
-    latestData={};activeDashboardSN='';lastDashboardTime=null;curveBuf=[];updateUI();renderDashboard();drawCurve();
-  };
   // 恢复上次使用的 SN 与环境
   try{
     const lastSn=localStorage.getItem('foxLastSn');
     const snEl=document.getElementById('fox-sn-input');
-    if(lastSn&&snEl&&!snEl.value){snEl.value=lastSn;snFilter=lastSn;}
+    if(lastSn&&snEl&&!snEl.value){snEl.value=lastSn;}
     const lastEnv=localStorage.getItem('foxLastEnv');
     const envEl=document.getElementById('fox-env-select');
     if(lastEnv&&envEl&&[...envEl.options].some(o=>o.value===lastEnv))envEl.value=lastEnv;
@@ -4662,7 +4707,7 @@ function createUI(){
     paused=!paused;e.target.textContent=paused?'▶ 继续':'⏸ 暂停';
     if(!paused)flushCaptureUI(true);
   };
-  document.getElementById('fox-btn-clear').onclick=()=>{capturedFrames.length=0;latestData={};activeDashboardSN='';lastDashboardTime=null;debugStats={rawMsg:0,hexFound:0,framesFound:0,parseFail:0};byteBuffer=[];rawMsgLog=[];curveBuf=[];updateUI();renderDashboard();drawCurve();};
+  document.getElementById('fox-btn-clear').onclick=()=>{capturedFrames.length=0;expandedFrameIds.clear();latestData={};activeDashboardSN='';lastDashboardTime=null;debugStats={rawMsg:0,hexFound:0,framesFound:0,parseFail:0};byteBuffer=[];rawMsgLog=[];curveBuf=[];updateUI();renderDashboard();drawCurve();};
   document.getElementById('fox-btn-manual').onclick=()=>{
     try{
     const hex=prompt('粘贴报文HEX（可带空格，可多条粘包）：','');
@@ -4676,7 +4721,6 @@ function createUI(){
     for(const fb of frames){
       const parsed=parseFrame(fb);
       if(!parsed){fail++;continue;}
-      if(!frameMatchesSn(parsed))continue;
       addCapturedFrame({time:new Date(),...parsed});ok++;
     }
     flushCaptureUI();
@@ -4693,7 +4737,26 @@ function createUI(){
   };
   document.getElementById('fox-btn-export').onclick=exportLog;
   const clearPanelBtn=document.getElementById('fox-btn-clear-panel');
-  if(clearPanelBtn)clearPanelBtn.onclick=()=>{capturedFrames.length=0;latestData={};activeDashboardSN='';lastDashboardTime=null;debugStats={rawMsg:0,hexFound:0,framesFound:0,parseFail:0};byteBuffer=[];rawMsgLog=[];curveBuf=[];updateUI();renderDashboard();drawCurve();};
+  if(clearPanelBtn)clearPanelBtn.onclick=()=>{capturedFrames.length=0;expandedFrameIds.clear();latestData={};activeDashboardSN='';lastDashboardTime=null;debugStats={rawMsg:0,hexFound:0,framesFound:0,parseFail:0};byteBuffer=[];rawMsgLog=[];curveBuf=[];updateUI();renderDashboard();drawCurve();};
+  document.getElementById('fox-frame-list').addEventListener('click',(ev)=>{
+    const head=ev.target&&ev.target.closest?ev.target.closest('[data-frame-toggle]'):null;
+    if(!head)return;
+    const id=Number(head.dataset.frameToggle);
+    if(!id)return;
+    const detail=document.getElementById('fox-detail-'+id);
+    if(!detail)return;
+    if(expandedFrameIds.has(id)){
+      expandedFrameIds.delete(id);
+      detail.style.display='none';
+    }else{
+      expandedFrameIds.add(id);
+      if(!detail.innerHTML){
+        const f=capturedFrames.find(x=>x.listId===id);
+        if(f)detail.innerHTML=buildFrameDetailHtml(f);
+      }
+      detail.style.display='block';
+    }
+  });
   document.querySelectorAll('.fox-view-btn').forEach(btn=>{
     btn.onclick=()=>{
       viewMode=btn.dataset.view;
@@ -5052,7 +5115,7 @@ function updateUI(refreshFrames=true){
   const rl=document.getElementById('fox-raw-log');
   if(rl){rl.innerHTML=rawMsgLog.map(m=>`<div style="margin:2px 0;"><span style="color:#999;">[${escapeHtml(m.time)}]</span> <span style="color:${m.hexCount>0?'#34a853':'#ea4335'};">hex=${m.hexCount}</span> ${escapeHtml(m.preview.substring(0,120))}</div>`).join('');}}
   if(!refreshFrames)return;
-  const matching=snFilter?capturedFrames.filter(frameMatchesSn):capturedFrames;
+  const matching=capturedFrames;
   const validCount=matching.filter(f=>f.crcOk).length;
   document.getElementById('fox-count').textContent=matching.length;
   document.getElementById('fox-crc-ok').textContent=validCount;
@@ -5060,44 +5123,53 @@ function updateUI(refreshFrames=true){
   if(!panelOpen||paused||viewMode!=='list')return;
   const list=document.getElementById('fox-frame-list');
   const show=matching.slice(-100).reverse();
-  // 缓存滚动时，按报文本身的 ID 恢复展开状态。
-  const expandedIds=new Set();
-  list.querySelectorAll('div[id^="fox-detail-"]').forEach(d=>{
-    if(d.style.display==='block')expandedIds.add(d.id);
-  });
+  // 展开状态按报文 ID 保存在 expandedFrameIds；滚出缓存的旧报文自动清理
+  if(expandedFrameIds.size){
+    const alive=new Set(capturedFrames.map(f=>f.listId));
+    for(const id of expandedFrameIds){if(!alive.has(id))expandedFrameIds.delete(id);}
+  }
   try{
-  list.innerHTML=show.map(f=>{
-    const detailId='fox-detail-'+f.listId;
-    const timeObj=f.time instanceof Date?f.time:new Date(f.time);
-    const timeStr=isNaN(timeObj.getTime())?String(f.time):timeObj.toLocaleTimeString();
-    const msStr=isNaN(timeObj.getTime())?'000':String(timeObj.getMilliseconds()).padStart(3,'0');
-    const snField=(f.parsed||[]).find(p=>p.name&&p.name.includes('SN'));
-    const sn=snField?snField.value:'';
-    const faults=(f.parsed||[]).filter(p=>p.name&&((p.name.includes('故障字')&&p.value!=='无故障')||(p.name.includes('错误列表')&&String(p.value)!=='0')));
-    const faultHtml=faults.length?`<div style="color:#ea4335;font-size:12px;margin-top:4px;">⚠ ${faults.map(f=>escapeHtml(f.value)).join('; ')}</div>`:'';
-    const rawHex=f.rawBytes?bytesToHex(f.rawBytes):'';
-    const crcCalc=f.crcCalc!==undefined?f.crcCalc.toString(16).padStart(4,'0').toUpperCase():'????';
-    const crcRecv=f.crcRecv!==undefined?f.crcRecv.toString(16).padStart(4,'0').toUpperCase():'????';
-    const parsedRows=(f.parsed||[]).map(p=>`<tr><td style="padding:3px 8px;border-bottom:1px solid #f5f5f5;color:#333;">${escapeHtml(p.name)}</td><td style="padding:3px 8px;border-bottom:1px solid #f5f5f5;color:${p.name&&(p.name.includes('故障')||p.name.includes('错误列表'))&&p.value!=='无故障'&&String(p.value)!=='0'?'#ea4335':'#1a73e8'};font-weight:${p.name&&(p.name.includes('温度')||p.name.includes('压力')||p.name.includes('功率'))?'600':'400'};">${escapeHtml(p.value).replace(/\n/g,'<br>')}${p.unit?' '+escapeHtml(p.unit):''}</td><td style="padding:3px 8px;border-bottom:1px solid #f5f5f5;color:#999;font-family:monospace;font-size:11px;">${escapeHtml(p.hex)}</td></tr>`).join('');
-    return `<div style="border:1px solid #e8e8e8;border-radius:8px;margin-bottom:8px;overflow:hidden;">
-      <div style="background:#f1f5f9;padding:8px 12px;display:flex;align-items:center;gap:10px;cursor:pointer;flex-wrap:wrap;" onclick="document.getElementById('${detailId}').style.display=document.getElementById('${detailId}').style.display==='none'?'block':'none'">
+    list.innerHTML=show.map(buildFrameCardHtml).join('');
+    // 折叠卡片只生成标题栏；仅当前展开的报文即时渲染明细
+    for(const id of expandedFrameIds){
+      const detail=document.getElementById('fox-detail-'+id);
+      if(!detail)continue;
+      const f=capturedFrames.find(x=>x.listId===id);
+      if(f)detail.innerHTML=buildFrameDetailHtml(f);
+    }
+  }catch(e){list.innerHTML='<div style="color:#ea4335;padding:20px;text-align:center;">渲染出错: '+escapeHtml(e.message)+'<br>请截图反馈</div>';}
+}
+function buildFrameCardHtml(f){
+  const detailId='fox-detail-'+f.listId;
+  const timeObj=f.time instanceof Date?f.time:new Date(f.time);
+  const timeStr=isNaN(timeObj.getTime())?String(f.time):timeObj.toLocaleTimeString();
+  const msStr=isNaN(timeObj.getTime())?'000':String(timeObj.getMilliseconds()).padStart(3,'0');
+  const snField=(f.parsed||[]).find(p=>p.name&&p.name.includes('SN'));
+  const sn=snField?snField.value:'';
+  const crcCalc=f.crcCalc!==undefined?f.crcCalc.toString(16).padStart(4,'0').toUpperCase():'????';
+  const crcRecv=f.crcRecv!==undefined?f.crcRecv.toString(16).padStart(4,'0').toUpperCase():'????';
+  return `<div style="border:1px solid #e8e8e8;border-radius:8px;margin-bottom:8px;overflow:hidden;">
+      <div data-frame-toggle="${f.listId}" style="background:#f1f5f9;padding:8px 12px;display:flex;align-items:center;gap:10px;cursor:pointer;flex-wrap:wrap;">
         <span style="color:#64748b;font-size:11px;">${timeStr}.${msStr}</span>
         <span style="background:${['42','02','05','4C','4D','5A'].indexOf(f.cmd)>=0?'#e8f5e9':['41','01','03'].indexOf(f.cmd)>=0?'#e3f2fd':'#fff3e0'};color:${['42','02','05','4C','4D','5A'].indexOf(f.cmd)>=0?'#2e7d32':['41','01','03'].indexOf(f.cmd)>=0?'#1565c0':'#e65100'};padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;">0x${f.cmd} ${f.cmdName||''}</span>
         <span style="color:#1a73e8;font-weight:600;font-size:12px;">${escapeHtml(sn)}</span>
         <span style="margin-left:auto;font-size:11px;color:${f.crcOk?'#34a853':'#ea4335'};">CRC: ${f.crcOk?'✓':'✗'} (计算:${crcCalc} 接收:${crcRecv})</span>
         <span style="font-size:11px;color:#999;">数据${f.dataLen||0}B</span>
       </div>
-      <div id="${detailId}" style="display:${expandedIds.has(detailId)?'block':'none'};padding:10px 12px;">
-        <div style="font-size:11px;color:#666;margin-bottom:6px;word-break:break-all;">HEX: ${rawHex}</div>
+      <div id="${detailId}" style="display:${expandedFrameIds.has(f.listId)?'block':'none'};padding:10px 12px;"></div>
+    </div>`;
+}
+function buildFrameDetailHtml(f){
+  const faults=(f.parsed||[]).filter(p=>p.name&&((p.name.includes('故障字')&&p.value!=='无故障')||(p.name.includes('错误列表')&&String(p.value)!=='0')));
+  const faultHtml=faults.length?`<div style="color:#ea4335;font-size:12px;margin-top:4px;">⚠ ${faults.map(f=>escapeHtml(f.value)).join('; ')}</div>`:'';
+  const rawHex=f.rawBytes?bytesToHex(f.rawBytes):'';
+  const parsedRows=(f.parsed||[]).map(p=>`<tr><td style="padding:3px 8px;border-bottom:1px solid #f5f5f5;color:#333;">${escapeHtml(p.name)}</td><td style="padding:3px 8px;border-bottom:1px solid #f5f5f5;color:${p.name&&(p.name.includes('故障')||p.name.includes('错误列表'))&&p.value!=='无故障'&&String(p.value)!=='0'?'#ea4335':'#1a73e8'};font-weight:${p.name&&(p.name.includes('温度')||p.name.includes('压力')||p.name.includes('功率'))?'600':'400'};">${escapeHtml(p.value).replace(/\n/g,'<br>')}${p.unit?' '+escapeHtml(p.unit):''}</td><td style="padding:3px 8px;border-bottom:1px solid #f5f5f5;color:#999;font-family:monospace;font-size:11px;">${escapeHtml(p.hex)}</td></tr>`).join('');
+  return `<div style="font-size:11px;color:#666;margin-bottom:6px;word-break:break-all;">HEX: ${rawHex}</div>
         <table style="width:100%;font-size:12px;border-collapse:collapse;">
           <thead><tr style="background:#f8f9fa;"><th style="text-align:left;padding:4px 8px;border-bottom:1px solid #eee;color:#666;">字段</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid #eee;color:#666;">值</th><th style="text-align:left;padding:4px 8px;border-bottom:1px solid #eee;color:#666;">原始HEX</th></tr></thead>
           <tbody>${parsedRows}</tbody>
         </table>
-        ${faultHtml}
-      </div>
-    </div>`;
-  }).join('');
-  }catch(e){list.innerHTML='<div style="color:#ea4335;padding:20px;text-align:center;">渲染出错: '+escapeHtml(e.message)+'<br>请截图反馈</div>';}
+        ${faultHtml}`;
 }
 // 40341 机组工作状态字，索引对应 Bit 0～12。
 const UNIT_WORK_STATUS_BITS=[
@@ -5925,7 +5997,7 @@ function exportCurveExcel(){
 function exportLog(){
   const lines=['时间,命令码,SN,CRC,解析字段'];
   const cell=value=>'"'+String(value??'').replace(/"/g,'""')+'"';
-  for(const f of capturedFrames.filter(frameMatchesSn)){
+  for(const f of capturedFrames){
     const parsed=f.parsed||[],sn=(parsed.find(p=>p.name&&p.name.includes('SN'))||{}).value||'';
     const detail=parsed.map(p=>`${p.name}=${String(p.value).replace(/\n/g,' | ')}${p.unit||''}`).join('; ');
     const time=new Date(f.time),timeText=Number.isNaN(time.getTime())?String(f.time??''):time.toISOString();
